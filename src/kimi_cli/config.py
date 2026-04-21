@@ -37,20 +37,38 @@ class LLMProvider(BaseModel):
 
     type: ProviderType
     """Provider type"""
-    base_url: str
-    """API base URL"""
-    api_key: SecretStr
-    """API key"""
+    base_url: str = ""
+    """API base URL. Optional for providers that derive it (e.g. ``anthropic_bedrock``
+    from ``aws_region``)."""
+    api_key: SecretStr = SecretStr("")
+    """API key. Unused by ``anthropic_bedrock`` (auth is SigV4 via AWS creds)."""
     env: dict[str, str] | None = None
     """Environment variables to set before creating the provider instance"""
     custom_headers: dict[str, str] | None = None
     """Custom headers to include in API requests"""
     oauth: OAuthRef | None = None
     """OAuth credential reference (do not store tokens here)."""
+    aws_region: str | None = None
+    """AWS region for ``anthropic_bedrock`` (e.g. ``us-east-1``). Falls back to
+    the AWS SDK's resolution chain when unset."""
+    aws_profile: str | None = None
+    """AWS named profile for ``anthropic_bedrock``."""
+    aws_access_key: SecretStr | None = None
+    """Explicit AWS access key for ``anthropic_bedrock``. Prefer IAM role / SSO
+    / env vars over embedding keys in config."""
+    aws_secret_key: SecretStr | None = None
+    """Explicit AWS secret key for ``anthropic_bedrock``."""
+    aws_session_token: SecretStr | None = None
+    """Explicit AWS session token for ``anthropic_bedrock`` (for temporary
+    credentials)."""
 
     @field_serializer("api_key", when_used="json")
     def dump_secret(self, v: SecretStr):
         return v.get_secret_value()
+
+    @field_serializer("aws_access_key", "aws_secret_key", "aws_session_token", when_used="json")
+    def dump_optional_secret(self, v: SecretStr | None):
+        return v.get_secret_value() if v is not None else None
 
 
 class LLMModel(BaseModel):

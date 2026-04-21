@@ -21,6 +21,7 @@ type ProviderType = Literal[
     "openai_legacy",
     "openai_responses",
     "anthropic",
+    "anthropic_bedrock",
     "google_genai",  # for backward-compatibility, equals to `gemini`
     "gemini",
     "vertexai",
@@ -114,9 +115,10 @@ def create_llm(
     session_id: str | None = None,
     oauth: OAuthManager | None = None,
 ) -> LLM | None:
-    if provider.type not in {"_echo", "_scripted_echo"} and (
-        not provider.base_url or not model.model
-    ):
+    # anthropic_bedrock derives its base_url from aws_region, and uses SigV4
+    # signing instead of an API key, so exempt it from the base_url check.
+    requires_base_url = provider.type not in {"_echo", "_scripted_echo", "anthropic_bedrock"}
+    if (requires_base_url and not provider.base_url) or not model.model:
         logger.warning(
             "Cannot create LLM: missing base_url or model (provider_type={provider_type})",
             provider_type=provider.type,
@@ -177,6 +179,29 @@ def create_llm(
                 model=model.model,
                 base_url=provider.base_url,
                 api_key=resolved_api_key,
+                default_max_tokens=50000,
+                metadata={"user_id": session_id} if session_id else None,
+                default_headers=dict(provider.custom_headers) if provider.custom_headers else None,
+            )
+        case "anthropic_bedrock":
+            from kosong.contrib.chat_provider.anthropic import AnthropicBedrock
+
+            chat_provider = AnthropicBedrock(
+                model=model.model,
+                aws_region=provider.aws_region,
+                aws_profile=provider.aws_profile,
+                aws_access_key=(
+                    provider.aws_access_key.get_secret_value() if provider.aws_access_key else None
+                ),
+                aws_secret_key=(
+                    provider.aws_secret_key.get_secret_value() if provider.aws_secret_key else None
+                ),
+                aws_session_token=(
+                    provider.aws_session_token.get_secret_value()
+                    if provider.aws_session_token
+                    else None
+                ),
+                base_url=provider.base_url or None,
                 default_max_tokens=50000,
                 metadata={"user_id": session_id} if session_id else None,
                 default_headers=dict(provider.custom_headers) if provider.custom_headers else None,
