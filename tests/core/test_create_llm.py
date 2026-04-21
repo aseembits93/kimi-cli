@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from inline_snapshot import snapshot
 from kosong.chat_provider.echo import EchoChatProvider
 from kosong.chat_provider.kimi import Kimi
@@ -300,6 +301,102 @@ def test_create_llm_no_custom_headers_keeps_existing_behavior():
     assert isinstance(llm.chat_provider, OpenAILegacy)
     # When custom_headers is None, the SDK client should have no custom headers
     assert llm.chat_provider.client._custom_headers == {}
+
+
+def test_create_llm_anthropic_bedrock_resolves_to_bedrock_client():
+    from kosong.contrib.chat_provider.anthropic import Anthropic, AnthropicBedrock
+
+    provider = LLMProvider(
+        type="anthropic_bedrock",
+        aws_region="us-east-1",
+        aws_profile="dev",
+        aws_access_key=SecretStr("AKIA_FAKE"),
+        aws_secret_key=SecretStr("SECRET_FAKE"),
+        aws_session_token=SecretStr("TOKEN_FAKE"),
+    )
+    model = LLMModel(
+        provider="bedrock",
+        model="anthropic.claude-opus-4-7-20260101-v1:0",
+        max_context_size=200000,
+    )
+
+    llm = create_llm(provider, model, session_id="sess-bedrock")
+    assert llm is not None
+    assert isinstance(llm.chat_provider, AnthropicBedrock)
+    # Subclass of Anthropic, so all the message-conversion and streaming
+    # behaviour is shared.
+    assert isinstance(llm.chat_provider, Anthropic)
+    assert llm.chat_provider.model_name == "anthropic.claude-opus-4-7-20260101-v1:0"
+    assert llm.chat_provider._metadata == {"user_id": "sess-bedrock"}
+
+    client = llm.chat_provider._client
+    assert client.aws_region == "us-east-1"
+    assert client.aws_profile == "dev"
+    assert client.aws_access_key == "AKIA_FAKE"
+    assert client.aws_secret_key == "SECRET_FAKE"
+    assert client.aws_session_token == "TOKEN_FAKE"
+    # base_url is derived from aws_region when not explicitly set.
+    assert "us-east-1" in str(client.base_url)
+
+
+def test_create_llm_anthropic_bedrock_without_base_url_succeeds():
+    """anthropic_bedrock must not short-circuit on missing base_url — the
+    SDK derives it from aws_region."""
+    from kosong.contrib.chat_provider.anthropic import AnthropicBedrock
+
+    provider = LLMProvider(type="anthropic_bedrock", aws_region="us-west-2")
+    model = LLMModel(
+        provider="bedrock",
+        model="anthropic.claude-sonnet-4-6-v1:0",
+        max_context_size=200000,
+    )
+
+    llm = create_llm(provider, model)
+    assert llm is not None
+    assert isinstance(llm.chat_provider, AnthropicBedrock)
+    assert "us-west-2" in str(llm.chat_provider._client.base_url)
+
+
+def test_create_llm_anthropic_bedrock_missing_boto3_raises_clear_error(monkeypatch):
+    """Without boto3 installed, AnthropicBedrock should raise a helpful
+    ModuleNotFoundError pointing at the `kosong[bedrock]` extra rather than
+    failing opaquely mid-stream on the first request."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "boto3", None)
+
+    provider = LLMProvider(type="anthropic_bedrock", aws_region="us-east-1")
+    model = LLMModel(
+        provider="bedrock",
+        model="anthropic.claude-sonnet-4-6-v1:0",
+        max_context_size=200000,
+    )
+    with pytest.raises(ModuleNotFoundError, match="kosong\\[bedrock\\]"):
+        create_llm(provider, model)
+
+
+def test_create_llm_anthropic_bedrock_thinking_routes_through_adaptive():
+    """Bedrock should reuse Anthropic's thinking-effort logic — a 4.6+ Bedrock
+    model ID must still be detected as adaptive-capable."""
+    from kosong.contrib.chat_provider.anthropic import AnthropicBedrock
+
+    provider = LLMProvider(type="anthropic_bedrock", aws_region="us-east-1")
+    model = LLMModel(
+        provider="bedrock",
+        model="anthropic.claude-opus-4-7-20260101-v1:0",
+        max_context_size=200000,
+        capabilities={"thinking"},
+    )
+
+    llm = create_llm(provider, model, thinking=True)
+    assert llm is not None
+    assert isinstance(llm.chat_provider, AnthropicBedrock)
+    assert llm.chat_provider.thinking_effort == "high"
+    params = llm.chat_provider.model_parameters
+    thinking_cfg = params.get("thinking")
+    assert thinking_cfg is not None
+    # Bedrock-prefixed opus-4-7 should still take the adaptive path.
+    assert thinking_cfg["type"] == "adaptive"
 
 
 def test_create_llm_openai_responses_thinking_false_no_reasoning_in_params():

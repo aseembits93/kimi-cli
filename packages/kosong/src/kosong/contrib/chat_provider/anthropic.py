@@ -16,6 +16,7 @@ import httpx
 from anthropic import (
     AnthropicError,
     AsyncAnthropic,
+    AsyncAnthropicBedrock,
     AsyncStream,
     omit,
 )
@@ -486,6 +487,70 @@ class Anthropic:
                 )
             )
         return MessageParam(role=role, content=blocks)
+
+
+class AnthropicBedrock(Anthropic):
+    """
+    Chat provider backed by Anthropic's Messages API on AWS Bedrock.
+
+    Uses the ``anthropic`` SDK's ``AsyncAnthropicBedrock`` client, which performs
+    AWS SigV4 signing via ``boto3`` at request time. Credentials follow the usual
+    AWS resolution chain (explicit kwargs → env vars → shared config/SSO → IMDS).
+
+    Model IDs should be Bedrock-flavoured, e.g.
+    ``anthropic.claude-opus-4-7-20260101-v1:0`` or a cross-region inference
+    profile like ``us.anthropic.claude-opus-4-7-20260101-v1:0``.
+    """
+
+    name = "anthropic_bedrock"
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        aws_region: str | None = None,
+        aws_profile: str | None = None,
+        aws_access_key: str | None = None,
+        aws_secret_key: str | None = None,
+        aws_session_token: str | None = None,
+        base_url: str | None = None,
+        stream: bool = True,
+        tool_message_conversion: ToolMessageConversion | None = None,
+        default_max_tokens: int,
+        metadata: MetadataParam | None = None,
+        **client_kwargs: Any,
+    ):
+        # The Anthropic SDK defers importing boto3 until request time for
+        # SigV4 signing; surface a clearer error up front.
+        try:
+            import boto3 as _boto3  # noqa: F401
+        except ModuleNotFoundError as exc:
+            raise ModuleNotFoundError(
+                "Anthropic Bedrock support requires the optional dependency 'boto3'. "
+                'Install with `pip install "kosong[bedrock]"`.'
+            ) from exc
+
+        self._model = model
+        self._stream = stream
+        self._client = AsyncAnthropicBedrock(
+            aws_region=aws_region,
+            aws_profile=aws_profile,
+            aws_access_key=aws_access_key,
+            aws_secret_key=aws_secret_key,
+            aws_session_token=aws_session_token,
+            base_url=base_url,
+            **client_kwargs,
+        )
+        self._tool_message_conversion: ToolMessageConversion | None = tool_message_conversion
+        self._metadata = metadata
+        # Bedrock rejects unknown ``anthropic-beta`` headers, so start with an
+        # empty beta list. Callers can re-enable specific betas via
+        # ``with_generation_kwargs(beta_features=[...])`` once they've confirmed
+        # Bedrock passes them through for the chosen model/region.
+        self._generation_kwargs: Anthropic.GenerationKwargs = {
+            "max_tokens": default_max_tokens,
+            "beta_features": [],
+        }
 
 
 class AnthropicStreamedMessage:
